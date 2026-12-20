@@ -82,15 +82,21 @@ jobs:
 
       - name: Generate Android launcher icons from PWA PNGs
         run: |
-          python3 - <<'PY'
-          import os, subprocess
-          try:
-              from PIL import Image
-          except ImportError:
-              subprocess.check_call(
-                  ["python3", "-m", "pip", "install", "--quiet", "--break-system-packages", "pillow"]
-              )
-              from PIL import Image
+          if python3 -c "from PIL import Image" >/dev/null 2>&1; then
+            PY_BIN="python3"
+          else
+            python3 -m pip install --quiet --break-system-packages pillow || (sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil)
+            if python3 -c "from PIL import Image" >/dev/null 2>&1; then
+              PY_BIN="python3"
+            else
+              python3 -m venv "$RUNNER_TEMP/icon-venv"
+              "$RUNNER_TEMP/icon-venv/bin/pip" install --quiet pillow
+              PY_BIN="$RUNNER_TEMP/icon-venv/bin/python"
+            fi
+          fi
+          "$PY_BIN" - <<'PY'
+          import os
+          from PIL import Image
 
           res_dir = "android/app/src/main/res"
           std_icon = Image.open("public/pwa-512x512.png").convert("RGBA")
