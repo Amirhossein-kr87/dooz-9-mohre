@@ -1,0 +1,209 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: 'Build type (release is smaller & optimized; auto-uses signing secrets if configured)'
+        required: true
+        type: choice
+        options:
+          - release
+          - debug
+        default: release
+      version_name:
+        description: 'App version name (e.g., 1.0.0)'
+        required: true
+        type: string
+        default: '1.0.0'
+      version_code:
+        description: 'App version code (increase by 1 for every store update)'
+        required: true
+        type: string
+        default: '1'
+      remove_internet_permission:
+        description: 'Remove INTERNET permission (fully offline APK)'
+        required: true
+        type: boolean
+        default: true
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - '**/*.md'
+
+permissions:
+  contents: read
+
+jobs:
+  build-apk:
+    name: Build دوز ۹ مهره‌ای APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Setup Java 21 (required by Capacitor 7)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '21'
+
+      - name: Setup Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Install web dependencies
+        run: npm install --legacy-peer-deps
+
+      - name: Run unit tests (rules & AI checks)
+        run: npx --yes tsx --test src/game/gameEngine.test.ts
+
+      - name: Build production web bundle
+        run: npm run build
+
+      - name: Remove unused reference images from Android bundle
+        run: rm -rf dist/assets/aistudio
+
+      - name: Install Capacitor 7 (Android)
+        run: npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7
+
+      - name: Generate Android project and sync assets
+        run: |
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+
+      - name: Generate Android launcher icons from PWA PNGs
+        run: |
+          python3 - <<'PY'
+          import os, subprocess
+          try:
+              from PIL import Image
+          except ImportError:
+              subprocess.check_call(
+                  ["python3", "-m", "pip", "install", "--quiet", "--break-system-packages", "pillow"]
+              )
+              from PIL import Image
+
+          res_dir = "android/app/src/main/res"
+          std_icon = Image.open("public/pwa-512x512.png").convert("RGBA")
+          fg_icon = Image.open("public/pwa-maskable-512x512.png").convert("RGBA")
+
+          densities = {
+              "mipmap-mdpi": (48, 108),
+              "mipmap-hdpi": (72, 162),
+              "mipmap-xhdpi": (96, 216),
+              "mipmap-xxhdpi": (144, 324),
+              "mipmap-xxxhdpi": (192, 432),
+          }
+
+          for folder, (legacy_px, adaptive_px) in densities.items():
+              out = os.path.join(res_dir, folder)
+              os.makedirs(out, exist_ok=True)
+              resized = std_icon.resize((legacy_px, legacy_px), Image.LANCZOS)
+              resized.save(os.path.join(out, "ic_launcher.png"))
+              resized.save(os.path.join(out, "ic_launcher_round.png"))
+              fg_icon.resize((adaptive_px, adaptive_px), Image.LANCZOS).save(
+                  os.path.join(out, "ic_launcher_foreground.png")
+              )
+
+          bg_xml = os.path.join(res_dir, "values", "ic_launcher_background.xml")
+          with open(bg_xml, "w", encoding="utf-8") as f:
+              f.write('<?xml version="1.0" encoding="utf-8"?>\n<resources>\n    <color name="ic_launcher_background">#141312</color>\n</resources>\n')
+          print("Generated all Android launcher icons.")
+          PY
+
+      - name: Decode signing keystore if secrets are configured
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
+            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=$RUNNER_TEMP/release.jks" >> "$GITHUB_OUTPUT"
+            echo "Release signing secrets detected."
+          else
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "keystore_path=" >> "$GITHUB_OUTPUT"
+            echo "No signing secrets found — building installable debug APK."
+          fi
+
+      - name: Optimize Gradle config & AndroidManifest
+        env:
+          ANDROID_VERSION_NAME: ${{ inputs.version_name || '1.0.0' }}
+          ANDROID_VERSION_CODE: ${{ inputs.version_code || '1' }}
+          REMOVE_INTERNET_PERMISSION: ${{ inputs.remove_internet_permission }}
+          ANDROID_KEYSTORE_PATH: ${{ steps.signing.outputs.keystore_path }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: node scripts/configure-android.mjs
+
+      - name: Compile Android APK
+        id: compile
+        env:
+          REQUESTED_TYPE: ${{ inputs.build_type || 'release' }}
+          HAS_SIGNING: ${{ steps.signing.outputs.signed }}
+        run: |
+          cd android
+          chmod +x gradlew
+
+          if [ "$REQUESTED_TYPE" = "release" ] && [ "$HAS_SIGNING" = "true" ]; then
+            ./gradlew assembleRelease --no-daemon
+            SRC_APK="app/build/outputs/apk/release/app-release.apk"
+            LABEL="Signed Release (Ready for Cafe Bazaar / Myket)"
+            OUT_NAME="dooz-9-mohre-v${{ inputs.version_name || '1.0.0' }}-release.apk"
+          else
+            ./gradlew assembleDebug --no-daemon
+            SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
+            LABEL="Debug (Ready for direct phone testing)"
+            OUT_NAME="dooz-9-mohre-v${{ inputs.version_name || '1.0.0' }}-debug.apk"
+          fi
+
+          mkdir -p ../apk-out
+          cp "$SRC_APK" "../apk-out/$OUT_NAME"
+          SIZE_MB=$(du -m "../apk-out/$OUT_NAME" | cut -f1)
+          SIZE_HUMAN=$(du -h "../apk-out/$OUT_NAME" | cut -f1)
+          SHA256=$(sha256sum "../apk-out/$OUT_NAME" | cut -d' ' -f1)
+
+          echo "out_name=$OUT_NAME" >> "$GITHUB_OUTPUT"
+          echo "label=$LABEL" >> "$GITHUB_OUTPUT"
+          echo "size=$SIZE_HUMAN" >> "$GITHUB_OUTPUT"
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+
+      - name: Clean temporary keystore file
+        if: always()
+        run: rm -f "$RUNNER_TEMP/release.jks"
+
+      - name: Upload downloadable APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dooz-9-mohre-apk
+          path: apk-out/*.apk
+          retention-days: 90
+          if-no-files-found: error
+
+      - name: Write build summary
+        run: |
+          {
+            echo "## Android APK Ready"
+            echo ""
+            echo "- **File:** \`${{ steps.compile.outputs.out_name }}\`"
+            echo "- **Type:** ${{ steps.compile.outputs.label }}"
+            echo "- **Size:** ${{ steps.compile.outputs.size }}"
+            echo "- **Version:** \`${{ inputs.version_name || '1.0.0' }}\` (code \`${{ inputs.version_code || '1' }}\`)"
+            echo "- **SHA-256:** \`${{ steps.compile.outputs.sha256 }}\`"
+            echo ""
+            echo "Download the APK from the **Artifacts** section below on this workflow run page."
+          } >> "$GITHUB_STEP_SUMMARY"

@@ -1,0 +1,65 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="walnut" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#65452D"/>
+      <stop offset="100%" stop-color="#3E2818"/>
+    </linearGradient>
+    <radialGradient id="ivory" cx="38%" cy="32%" r="68%">
+      <stop offset="0%" stop-color="#FFFDF8"/>
+      <stop offset="72%" stop-color="#EFE6D3"/>
+      <stop offset="100%" stop-color="#CBBFA7"/>
+    </radialGradient>
+    <radialGradient id="obsidian" cx="36%" cy="30%" r="70%">
+      <stop offset="0%" stop-color="#4A413B"/>
+      <stop offset="65%" stop-color="#231E1B"/>
+      <stop offset="100%" stop-color="#14110F"/>
+    </radialGradient>
+  </defs>
+  <rect width="512" height="512" rx="108" fill="url(#walnut)"/>
+  <rect x="20" y="20" width="472" height="472" rx="92" fill="none" stroke="#8F6A48" stroke-width="4" stroke-opacity="0.45"/>
+
+  <!-- Outer square -->
+  <rect x="96" y="96" width="320" height="320" fill="none" stroke="#24160D" stroke-width="18" stroke-linejoin="round"/>
+  <!-- Middle square -->
+  <rect x="160" y="160" width="192" height="192" fill="none" stroke="#24160D" stroke-width="16" stroke-linejoin="round"/>
+  <!-- Inner square -->
+  <rect x="220" y="220" width="72" height="72" fill="none" stroke="#24160D" stroke-width="14" stroke-linejoin="round"/>
+
+  <!-- Orthogonal mid-lines -->
+  <g stroke="#24160D" stroke-width="16" stroke-linecap="round">
+    <line x1="256" y1="96" x2="256" y2="220"/>
+    <line x1="256" y1="292" x2="256" y2="416"/>
+    <line x1="96" y1="256" x2="220" y2="256"/>
+    <line x1="292" y1="256" x2="416" y2="256"/>
+  </g>
+
+  <!-- Active top mill glow -->
+  <line x1="96" y1="96" x2="416" y2="96" stroke="#EAB34F" stroke-width="18" stroke-linecap="round" stroke-opacity="0.82"/>
+
+  <!-- Corner brass sockets -->
+  <g fill="#402B1C" stroke="#9C7856" stroke-width="5">
+    <circle cx="96" cy="416" r="14"/>
+    <circle cx="256" cy="416" r="14"/>
+    <circle cx="416" cy="416" r="14"/>
+    <circle cx="160" cy="352" r="12"/>
+    <circle cx="352" cy="352" r="12"/>
+  </g>
+
+  <!-- Ivory top mill (3 in a row) -->
+  <g>
+    <circle cx="96" cy="100" r="34" fill="#000000" opacity="0.32"/>
+    <circle cx="96" cy="96" r="34" fill="url(#ivory)" stroke="#B8AA90" stroke-width="4"/>
+    <circle cx="256" cy="100" r="34" fill="#000000" opacity="0.32"/>
+    <circle cx="256" cy="96" r="34" fill="url(#ivory)" stroke="#B8AA90" stroke-width="4"/>
+    <circle cx="416" cy="100" r="34" fill="#000000" opacity="0.32"/>
+    <circle cx="416" cy="96" r="34" fill="url(#ivory)" stroke="#B8AA90" stroke-width="4"/>
+  </g>
+
+  <!-- Obsidian pieces -->
+  <g>
+    <circle cx="160" cy="260" r="28" fill="#000000" opacity="0.35"/>
+    <circle cx="160" cy="256" r="28" fill="url(#obsidian)" stroke="#B5916D" stroke-width="5"/>
+    <circle cx="352" cy="260" r="28" fill="#000000" opacity="0.35"/>
+    <circle cx="352" cy="256" r="28" fill="url(#obsidian)" stroke="#B5916D" stroke-width="5"/>
+  </g>
+</svg>

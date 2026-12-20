@@ -1,0 +1,6 @@
+{
+  "name": "Nine Men's Morris",
+  "description": "Classic Nine Men's Morris (Mill) strategy board game with a local multi-level AI, tactile walnut board, and 2-player pass and play.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
