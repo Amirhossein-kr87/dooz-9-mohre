@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       build_type:
-        description: 'Build type (release is smaller & optimized; auto-uses signing secrets if configured)'
+        description: 'Build type (release requires the 4 signing secrets for Myket / Cafe Bazaar)'
         required: true
         type: choice
         options:
@@ -37,7 +37,7 @@ permissions:
 
 jobs:
   build-apk:
-    name: Build دوز ۹ مهره‌ای APK
+    name: Build سه به سه قطار APK
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
@@ -129,20 +129,32 @@ jobs:
       - name: Decode signing keystore if secrets are configured
         id: signing
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          REQUESTED_TYPE: ${{ inputs.build_type || 'release' }}
           KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
           KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ] && [ -n "$KEYSTORE_PASS" ] && [ -n "$KEY_ALIAS" ] && [ -n "$KEY_PASS" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          MISSING=""
+          [ -z "$KEYSTORE_B64" ] && MISSING="$MISSING ANDROID_KEYSTORE_BASE64"
+          [ -z "$KEYSTORE_PASS" ] && MISSING="$MISSING ANDROID_KEYSTORE_PASSWORD"
+          [ -z "$KEY_ALIAS" ] && MISSING="$MISSING ANDROID_KEY_ALIAS"
+          [ -z "$KEY_PASS" ] && MISSING="$MISSING ANDROID_KEY_PASSWORD"
+
+          if [ -z "$MISSING" ]; then
+            printf '%s' "$KEYSTORE_B64" | tr -d '\r\n ' | base64 -d > "$RUNNER_TEMP/release.jks"
+            keytool -list -keystore "$RUNNER_TEMP/release.jks" -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS" >/dev/null
             echo "signed=true" >> "$GITHUB_OUTPUT"
             echo "keystore_path=$RUNNER_TEMP/release.jks" >> "$GITHUB_OUTPUT"
-            echo "Release signing secrets detected."
+            echo "Release signing keystore verified."
+          elif [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$REQUESTED_TYPE" = "release" ]; then
+            echo "::error::Missing GitHub Secrets for signed release APK:$MISSING. Add them in Repo Settings -> Secrets and variables -> Actions, then rerun."
+            exit 1
           else
+            echo "::warning::Signing secrets missing ($MISSING) — building DEBUG APK (not accepted by Myket or Cafe Bazaar)."
             echo "signed=false" >> "$GITHUB_OUTPUT"
             echo "keystore_path=" >> "$GITHUB_OUTPUT"
-            echo "No signing secrets found — building installable debug APK."
           fi
 
       - name: Optimize Gradle config & AndroidManifest
@@ -168,18 +180,33 @@ jobs:
           if [ "$REQUESTED_TYPE" = "release" ] && [ "$HAS_SIGNING" = "true" ]; then
             ./gradlew assembleRelease --no-daemon
             SRC_APK="app/build/outputs/apk/release/app-release.apk"
-            LABEL="Signed Release (Ready for Cafe Bazaar / Myket)"
-            OUT_NAME="dooz-9-mohre-v${{ inputs.version_name || '1.0.0' }}-release.apk"
+            if [ ! -f "$SRC_APK" ]; then
+              echo "::error::Expected signed release APK not found at $SRC_APK"
+              exit 1
+            fi
+            CERT_INFO=$(keytool -printcert -jarfile "$SRC_APK" || true)
+            if [ -n "$ANDROID_HOME" ] && [ -d "$ANDROID_HOME/build-tools" ]; then
+              APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name apksigner | sort -V | tail -n 1)
+              if [ -n "$APKSIGNER" ]; then
+                CERT_INFO=$("$APKSIGNER" verify --print-certs "$SRC_APK")
+              fi
+            fi
+            echo "$CERT_INFO"
+            if echo "$CERT_INFO" | grep -qi "Android Debug"; then
+              echo "::error::Release APK is signed with Android Debug key!"
+              exit 1
+            fi
+            LABEL="Signed Release (Ready for Myket & Cafe Bazaar)"
+            OUT_NAME="seh-be-seh-ghatar-v${{ inputs.version_name || '1.0.0' }}-release.apk"
           else
             ./gradlew assembleDebug --no-daemon
             SRC_APK="app/build/outputs/apk/debug/app-debug.apk"
-            LABEL="Debug (Ready for direct phone testing)"
-            OUT_NAME="dooz-9-mohre-v${{ inputs.version_name || '1.0.0' }}-debug.apk"
+            LABEL="Debug (For testing only — NOT for Myket / Cafe Bazaar)"
+            OUT_NAME="seh-be-seh-ghatar-v${{ inputs.version_name || '1.0.0' }}-debug.apk"
           fi
 
           mkdir -p ../apk-out
           cp "$SRC_APK" "../apk-out/$OUT_NAME"
-          SIZE_MB=$(du -m "../apk-out/$OUT_NAME" | cut -f1)
           SIZE_HUMAN=$(du -h "../apk-out/$OUT_NAME" | cut -f1)
           SHA256=$(sha256sum "../apk-out/$OUT_NAME" | cut -d' ' -f1)
 
@@ -195,7 +222,7 @@ jobs:
       - name: Upload downloadable APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: dooz-9-mohre-apk
+          name: seh-be-seh-ghatar-apk
           path: apk-out/*.apk
           retention-days: 90
           if-no-files-found: error

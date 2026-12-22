@@ -1,36 +1,43 @@
-# Android APK Build Guide — دوز ۹ مهره‌ای
+# راهنمای ساخت نسخه انتشار (مایکت و کافه‌بازار) — سه به سه قطار
 
-No Android Studio, Java, or Android SDK installation is required. Your APK builds automatically in the cloud via **GitHub Actions** (free).
+نام برنامه در اندروید: **`سه به سه قطار`**
+شناسه بسته (Package ID): **`ir.dooz.ninemensmorris`**
 
-## First-Time Setup (1 time only)
-1. Click the **GitHub** button in AI Studio to push this project to a GitHub repository.
-2. Open your repository on GitHub and click the **Actions** tab.
-3. Select **Build Android APK** → click **Run workflow** (or wait for the automatic push build).
-4. When the green checkmark appears (~2–4 minutes), scroll to **Artifacts** and download **`dooz-9-mohre-apk`**.
-5. Unzip it and install the `.apk` on your Android phone.
+## چرا مایکت خطای «کلید دیباگ» داد؟
+وقتی ۴ کلید امضا (Secrets) در تنظیمات گیت‌هاب ثبت نشده باشند، فایل خروجی با کلید آزمایشی (Debug) امضا می‌شود که برای تست روی گوشی خودتان خوب است، اما مایکت و کافه‌بازار آن را قبول نمی‌کنند.
 
-## Future Builds (One Click)
-Whenever you update the game:
-1. Push your updates from AI Studio to GitHub (auto-builds automatically), **or**
-2. Go to **Actions → Build Android APK → Run workflow**, optionally bump `version_name` / `version_code`, and download the new APK.
+## ساخت یک‌باره کلید انتشار (کاملاً خصوصی و امن)
+فایل کلید (`.jks`) را **هرگز** در مخزن گیت‌هاب قرار ندهید و حتماً یک کپی پشتیبان از آن نزد خودتان نگه دارید.
 
-## Signed Release APK for Cafe Bazaar & Myket
-Never upload your keystore file or commit it to GitHub. Keep a safe offline backup too.
-
-1. Generate a private signing key once (on any computer with Java, or inside Google Cloud Shell):
+1. یک کلید انتشار بسازید (روی کامپیوتر دارای Java یا داخل **Google Cloud Shell** رایگان):
    ```bash
-   keytool -genkey -v -keystore dooz-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias dooz
+   keytool -genkey -v -keystore seh-be-seh-release.jks -keyalg RSA -keysize 2048 -validity 10000 -alias sehbeseh
    ```
-2. Convert the keystore to Base64 text:
-   - **Windows PowerShell:** `[Convert]::ToBase64String([IO.File]::ReadAllBytes("dooz-release.jks")) | Set-Clipboard`
-   - **macOS/Linux:** `base64 -w 0 dooz-release.jks`
-3. In your GitHub repo go to **Settings → Secrets and variables → Actions → New repository secret**, and add these 4 encrypted secrets:
-   - `ANDROID_KEYSTORE_BASE64` — pasted Base64 text
-   - `ANDROID_KEYSTORE_PASSWORD` — your keystore password
-   - `ANDROID_KEY_ALIAS` — `dooz`
-   - `ANDROID_KEY_PASSWORD` — your key password
-4. Run **Build Android APK** with `build_type: release` and increment `version_code` (`1`, `2`, `3`, ...).
-   - GitHub Actions decodes the keystore only inside the temporary runner memory, builds a **signed, R8-shrunk `release` APK** with v1 + v2 signatures, deletes the temporary file immediately, and uploads `dooz-9-mohre-vX.Y.Z-release.apk`.
-   - Ready to upload directly to **Cafe Bazaar (کافه‌بازار)** and **Myket (مایکت)** (`packageName`: `ir.dooz.ninemensmorris`).
+   *(یک رمز عبور قوی یادداشت کنید و به سؤال‌ها به دلخواه پاسخ دهید.)*
 
-> **Note:** On `remove_internet_permission: true` (default), the APK has zero internet permission and runs 100% offline. Test the APK on a real phone in Airplane Mode before publishing. If you ever need an online feature or WebView debugging, rerun the workflow with `remove_internet_permission: false`.
+2. متن Base64 فایل کلید را کپی کنید:
+   - **ویندوز (PowerShell):**
+     ```powershell
+     [Convert]::ToBase64String([IO.File]::ReadAllBytes("seh-be-seh-release.jks")) | Set-Clipboard
+     ```
+   - **لینوکس / Cloud Shell:**
+     ```bash
+     base64 -w 0 seh-be-seh-release.jks
+     ```
+
+3. در مخزن گیت‌هاب به مسیر زیر بروید:
+   **Settings → Secrets and variables → Actions → New repository secret**
+   و دقیقاً این ۴ مورد را بسازید:
+   - `ANDROID_KEYSTORE_BASE64` ← متن Base64 کپی‌شده
+   - `ANDROID_KEYSTORE_PASSWORD` ← رمز keystore
+   - `ANDROID_KEY_ALIAS` ← `sehbeseh`
+   - `ANDROID_KEY_PASSWORD` ← رمز کلید (معمولاً همان رمز keystore)
+
+4. به تب **Actions → Build Android APK → Run workflow** بروید:
+   - `build_type`: **`release`**
+   - `version_name`: **`1.0.0`**
+   - `version_code`: **`1`** (برای هر آپدیت بعدی یکی اضافه کنید: `2`, `3`, ...)
+   - `remove_internet_permission`: **`true`**
+
+5. پس از اتمام ساخت، از بخش **Artifacts** فایل **`seh-be-seh-ghatar-apk`** را دانلود و از حالت زیپ خارج کنید.
+   فایل **`seh-be-seh-ghatar-v1.0.0-release.apk`** با امضای انتشار واقعی (v1 + v2) ساخته و توسط `apksigner` بررسی شده است و آماده بارگذاری در **مایکت** و **کافه‌بازار** است.

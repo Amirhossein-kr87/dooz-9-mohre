@@ -24,10 +24,10 @@ export default defineConfig(() => {
           id: '/',
           lang: 'fa',
           dir: 'rtl',
-          name: 'دوز ۹ مهره‌ای',
-          short_name: 'بازی دوز',
+          name: 'سه به سه قطار',
+          short_name: 'سه به سه قطار',
           description:
-            'بازی کلاسیک دوز ۹ مهره‌ای (قطار) با هوش مصنوعی آفلاین سه سطحی و حالت دو نفره.',
+            'بازی کلاسیک سه به سه قطار (دوز ۹ مهره‌ای) با هوش مصنوعی آفلاین سه سطحی و حالت دو نفره.',
           theme_color: '#141312',
           background_color: '#141312',
           display: 'standalone',

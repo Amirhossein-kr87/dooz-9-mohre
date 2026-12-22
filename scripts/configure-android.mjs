@@ -115,6 +115,33 @@ if (fs.existsSync(manifestPath)) {
   fs.writeFileSync(manifestPath, manifest, 'utf8');
 }
 
+// 7. Enforce Android launcher label and activity title in strings.xml
+const stringsPath = path.join(androidDir, 'app', 'src', 'main', 'res', 'values', 'strings.xml');
+let appName = 'سه به سه قطار';
+const capConfigPath = path.resolve(process.cwd(), 'capacitor.config.json');
+if (fs.existsSync(capConfigPath)) {
+  try {
+    const capCfg = JSON.parse(fs.readFileSync(capConfigPath, 'utf8'));
+    if (typeof capCfg.appName === 'string' && capCfg.appName.trim()) {
+      appName = capCfg.appName.trim();
+    }
+  } catch {
+    // Keep default app name
+  }
+}
+if (fs.existsSync(stringsPath)) {
+  let stringsXml = fs.readFileSync(stringsPath, 'utf8');
+  stringsXml = stringsXml.replace(
+    /<string name="app_name">[^<]*<\/string>/,
+    `<string name="app_name">${appName}</string>`
+  );
+  stringsXml = stringsXml.replace(
+    /<string name="title_activity_main">[^<]*<\/string>/,
+    `<string name="title_activity_main">${appName}</string>`
+  );
+  fs.writeFileSync(stringsPath, stringsXml, 'utf8');
+}
+
 console.log(
-  `Configured Android project: version=${versionName} (${versionCode}), signedRelease=${hasSigning}, removeInternet=${removeInternet}`
+  `Configured Android project: appName="${appName}", version=${versionName} (${versionCode}), signedRelease=${hasSigning}, removeInternet=${removeInternet}`
 );
