@@ -68,8 +68,8 @@ jobs:
       - name: Build production web bundle
         run: npm run build
 
-      - name: Remove unused reference images from Android bundle
-        run: rm -rf dist/assets/aistudio
+      - name: Remove unused store/reference images from Android bundle
+        run: rm -rf dist/assets/aistudio dist/store-icon-1024x1024.png dist/screenshots
 
       - name: Install Capacitor 7 (Android)
         run: npm install --no-save --legacy-peer-deps @capacitor/core@7 @capacitor/cli@7 @capacitor/android@7

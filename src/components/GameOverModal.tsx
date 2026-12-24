@@ -1,22 +1,31 @@
-import { Eye, Handshake, Play, Trophy } from 'lucide-react';
+import { Eye, Handshake, Home, Play, Trophy } from 'lucide-react';
 import { GameSettings, GameState, Player } from '../game/types';
-import { formatFaDuration, toFaDigits } from '../utils/fa';
+import {
+  formatFaDuration,
+  getDifficultyLabel,
+  getPlayerColorName,
+  toFaDigits,
+} from '../utils/fa';
 import { PieceTokenIcon } from './PieceTokenIcon';
 
 interface GameOverModalProps {
   open: boolean;
   state: GameState;
   settings: GameSettings;
+  streak: number;
   onPlayAgain: () => void;
   onInspectBoard: () => void;
+  onGoHome: () => void;
 }
 
 export function GameOverModal({
   open,
   state,
   settings,
+  streak,
   onPlayAgain,
   onInspectBoard,
+  onGoHome,
 }: GameOverModalProps) {
   if (!open || state.winner === null) return null;
 
@@ -31,9 +40,7 @@ export function GameOverModal({
       ? humanWon
         ? 'پیروز شدید!'
         : 'هوش مصنوعی برد'
-      : winnerPlayer === 'W'
-        ? 'مهره عاجی برنده شد'
-        : 'مهره تیره برنده شد';
+      : `${settings.playerNames[winnerPlayer!]} برنده شد`;
 
   const reasonLabel =
     state.winReason === 'PIECES'
@@ -63,7 +70,12 @@ export function GameOverModal({
             </div>
           ) : (
             <div className="flex items-center justify-center gap-2">
-              <PieceTokenIcon player={winnerPlayer!} size={42} />
+              <PieceTokenIcon
+                player={winnerPlayer!}
+                size={42}
+                paletteId={settings.piecePalette}
+                shapeId={settings.pieceShape}
+              />
               <div className="w-10 h-10 rounded-full bg-[#D99A3B]/18 flex items-center justify-center text-[#B87C24] dark:text-[#F0BA5A]">
                 <Trophy className="w-5 h-5" />
               </div>
@@ -77,10 +89,19 @@ export function GameOverModal({
             <p className="text-sm text-[#6B6257] dark:text-[#A79E92]">
               {reasonLabel}
             </p>
+            {isVsAI && (
+              <p className="text-xs text-[#9A681C] dark:text-[#E5B057]">
+                سطح {getDifficultyLabel(settings.difficulty)}
+                {humanWon && streak > 1
+                  ? ` · زنجیره ${toFaDigits(streak)} برد`
+                  : winnerPlayer && !isVsAI
+                    ? ` · ${getPlayerColorName(winnerPlayer, settings.piecePalette)}`
+                    : ''}
+              </p>
+            )}
           </div>
         </div>
 
-        {/* Summary stats */}
         <div className="grid grid-cols-3 gap-2 tabular-nums">
           <div className="py-2.5 px-2 rounded-xl bg-[#EAE5DC]/75 dark:bg-[#262320]">
             <div className="text-lg font-semibold leading-tight">
@@ -102,7 +123,7 @@ export function GameOverModal({
           </div>
         </div>
 
-        <div className="space-y-2.5 pt-1">
+        <div className="space-y-2 pt-1">
           <button
             type="button"
             data-start="true"
@@ -112,14 +133,24 @@ export function GameOverModal({
             <Play className="w-4 h-4 fill-current rotate-180" />
             <span>بازی دوباره</span>
           </button>
-          <button
-            type="button"
-            onClick={onInspectBoard}
-            className="w-full py-2.5 px-5 rounded-xl text-[#5A5045] hover:text-[#1F1B17] hover:bg-[#261F18]/7 dark:text-[#B3AA9E] dark:hover:text-[#F3EFE7] dark:hover:bg-[#FFF8EC]/7 font-medium text-sm flex items-center justify-center gap-2 transition-colors whitespace-nowrap"
-          >
-            <Eye className="w-4 h-4" />
-            <span>مشاهده صفحه</span>
-          </button>
+          <div className="grid grid-cols-2 gap-2">
+            <button
+              type="button"
+              onClick={onInspectBoard}
+              className="py-2.5 px-3 rounded-xl text-[#5A5045] hover:text-[#1F1B17] hover:bg-[#261F18]/7 dark:text-[#B3AA9E] dark:hover:text-[#F3EFE7] dark:hover:bg-[#FFF8EC]/7 font-medium text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Eye className="w-3.5 h-3.5" />
+              <span>مشاهده صفحه</span>
+            </button>
+            <button
+              type="button"
+              onClick={onGoHome}
+              className="py-2.5 px-3 rounded-xl text-[#5A5045] hover:text-[#1F1B17] hover:bg-[#261F18]/7 dark:text-[#B3AA9E] dark:hover:text-[#F3EFE7] dark:hover:bg-[#FFF8EC]/7 font-medium text-xs flex items-center justify-center gap-1.5 transition-colors whitespace-nowrap"
+            >
+              <Home className="w-3.5 h-3.5" />
+              <span>صفحه اصلی</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

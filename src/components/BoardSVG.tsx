@@ -1,15 +1,35 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { getEdges, getNodeSVGCoords, NODES } from '../game/board';
 import { getAllActiveMills } from '../game/gameEngine';
-import { BOARD_SIZE, GameState, Player, ThemeMode } from '../game/types';
+import {
+  getBoardTheme,
+  getDiamondPoints,
+  getOctagonPoints,
+  getPiecePalette,
+  getStarPoints,
+  PieceSkinColors,
+} from '../game/themes';
+import {
+  BOARD_SIZE,
+  BoardThemeId,
+  GameState,
+  MoveAction,
+  PiecePaletteId,
+  PieceShapeId,
+  Player,
+} from '../game/types';
+import { getPlayerColorName } from '../utils/fa';
 
 interface BoardSVGProps {
   state: GameState;
-  theme: ThemeMode;
+  boardTheme: BoardThemeId;
+  piecePalette: PiecePaletteId;
+  pieceShape: PieceShapeId;
   showCoordinates: boolean;
   selectedNode: number | null;
   legalTargets: number[];
   capturableNodes: number[];
+  hintMove?: MoveAction | null;
   interactive: boolean;
   isAITurn: boolean;
   onNodeClick: (nodeId: number) => void;
@@ -26,29 +46,88 @@ interface GhostRemoval {
   y: number;
 }
 
+interface SparkParticle {
+  id: string;
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+  color: string;
+  r: number;
+}
+
 const FILES = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
 const RANKS = ['7', '6', '5', '4', '3', '2', '1'];
 
+function renderPieceGeometry(
+  shape: PieceShapeId,
+  radius: number,
+  props: React.SVGProps<SVGCircleElement | SVGPolygonElement>
+) {
+  if (shape === 'octagon') {
+    return (
+      <polygon
+        points={getOctagonPoints(radius * 1.04)}
+        strokeLinejoin="round"
+        {...(props as React.SVGProps<SVGPolygonElement>)}
+      />
+    );
+  }
+  if (shape === 'diamond') {
+    return (
+      <polygon
+        points={getDiamondPoints(radius * 1.1)}
+        strokeLinejoin="round"
+        {...(props as React.SVGProps<SVGPolygonElement>)}
+      />
+    );
+  }
+  if (shape === 'star') {
+    return (
+      <polygon
+        points={getStarPoints(radius * 1.12, radius * 0.8)}
+        strokeLinejoin="round"
+        {...(props as React.SVGProps<SVGPolygonElement>)}
+      />
+    );
+  }
+  return <circle r={radius} {...(props as React.SVGProps<SVGCircleElement>)} />;
+}
+
 export function BoardSVG({
   state,
-  theme,
+  boardTheme,
+  piecePalette,
+  pieceShape,
   showCoordinates,
   selectedNode,
   legalTargets,
   capturableNodes,
+  hintMove = null,
   interactive,
   isAITurn,
   onNodeClick,
 }: BoardSVGProps) {
   const [hoveredNode, setHoveredNode] = useState<number | null>(null);
   const [ghostRemovals, setGhostRemovals] = useState<GhostRemoval[]>([]);
+  const [particles, setParticles] = useState<SparkParticle[]>([]);
+  const [shakeKey, setShakeKey] = useState(0);
+
   const prevBoardRef = useRef<{
     board: (Player | null)[];
     pieceIds: (string | null)[];
     historyLen: number;
-  }>({ board: state.board, pieceIds: state.pieceIds, historyLen: state.moveHistory.length });
+    captureMode: boolean;
+  }>({
+    board: state.board,
+    pieceIds: state.pieceIds,
+    historyLen: state.moveHistory.length,
+    captureMode: state.captureMode,
+  });
 
-  const isDark = theme === 'dark';
+  const theme = getBoardTheme(boardTheme);
+  const paletteDef = getPiecePalette(piecePalette);
+  const isLightBoard = boardTheme === 'oak';
 
   const coords = useMemo(
     () =>
@@ -68,11 +147,13 @@ export function BoardSVG({
   const legalTargetSet = useMemo(() => new Set(legalTargets), [legalTargets]);
   const capturableSet = useMemo(() => new Set(capturableNodes), [capturableNodes]);
 
-  // Spawn brief capture fade-out ghosts only on forward capture moves (never on Undo/Reset)
+  // Spawn capture ghost fade-out, golden sparks, and micro-shake on forward moves
   useEffect(() => {
     const prev = prevBoardRef.current;
     const isForwardMove = state.moveHistory.length > prev.historyLen;
     const removed: GhostRemoval[] = [];
+    const newSparks: SparkParticle[] = [];
+    const nowId = Date.now();
 
     const currentIdSet = new Set(state.pieceIds.filter((id): id is string => id !== null));
 
@@ -81,49 +162,99 @@ export function BoardSVG({
         const prevId = prev.pieceIds[i];
         const prevPlayer = prev.board[i];
         if (prevId && prevPlayer && !currentIdSet.has(prevId)) {
-          removed.push({
-            id: `${prevId}_${Date.now()}_${i}`,
-            player: prevPlayer,
-            x: coords[i].x,
-            y: coords[i].y,
-          });
+          const cx = coords[i].x;
+          const cy = coords[i].y;
+          removed.push({ id: `${prevId}_${nowId}_${i}`, player: prevPlayer, x: cx, y: cy });
+          for (let k = 0; k < 10; k++) {
+            const angle = (k / 10) * Math.PI * 2 + Math.random() * 0.2;
+            const dist = 28 + Math.random() * 24;
+            newSparks.push({
+              id: `cap_${nowId}_${i}_${k}`,
+              x: cx,
+              y: cy,
+              dx: Math.cos(angle) * dist,
+              dy: Math.sin(angle) * dist,
+              color: k % 2 === 0 ? '#E05245' : theme.millGlow,
+              r: 2.6 + Math.random() * 2,
+            });
+          }
         }
       }
+      setShakeKey((k) => k + 1);
+    }
+
+    if (isForwardMove && state.lastFormedMills.length > 0 && state.captureMode) {
+      for (const mill of state.lastFormedMills) {
+        for (const nId of mill) {
+          const cx = coords[nId].x;
+          const cy = coords[nId].y;
+          for (let k = 0; k < 6; k++) {
+            const angle = (k / 6) * Math.PI * 2 + Math.random() * 0.4;
+            const dist = 24 + Math.random() * 26;
+            newSparks.push({
+              id: `mill_${nowId}_${nId}_${k}`,
+              x: cx,
+              y: cy,
+              dx: Math.cos(angle) * dist,
+              dy: Math.sin(angle) * dist,
+              color: k % 2 === 0 ? theme.millGlow : '#FFFFFF',
+              r: 2.4 + Math.random() * 2.2,
+            });
+          }
+        }
+      }
+      setShakeKey((k) => k + 1);
     }
 
     prevBoardRef.current = {
       board: state.board,
       pieceIds: state.pieceIds,
       historyLen: state.moveHistory.length,
+      captureMode: state.captureMode,
     };
 
+    const timers: number[] = [];
     if (removed.length > 0) {
       setGhostRemovals((curr) => [...curr, ...removed]);
-      const timer = setTimeout(() => {
-        const ids = new Set(removed.map((r) => r.id));
-        setGhostRemovals((curr) => curr.filter((g) => !ids.has(g.id)));
-      }, 290);
-      return () => clearTimeout(timer);
+      timers.push(
+        window.setTimeout(() => {
+          const ids = new Set(removed.map((r) => r.id));
+          setGhostRemovals((curr) => curr.filter((g) => !ids.has(g.id)));
+        }, 300)
+      );
     }
-  }, [state.board, state.pieceIds, state.lastMove, state.moveHistory.length, coords]);
+    if (newSparks.length > 0) {
+      setParticles((curr) => [...curr, ...newSparks].slice(-64));
+      timers.push(
+        window.setTimeout(() => {
+          const ids = new Set(newSparks.map((s) => s.id));
+          setParticles((curr) => curr.filter((s) => !ids.has(s.id)));
+        }, 560)
+      );
+    }
+    return () => {
+      timers.forEach((t) => window.clearTimeout(t));
+    };
+  }, [
+    state.board,
+    state.pieceIds,
+    state.lastMove,
+    state.lastFormedMills,
+    state.captureMode,
+    state.moveHistory.length,
+    coords,
+    theme.millGlow,
+  ]);
 
-  // Collect stable active pieces so SVG <g> transforms animate smoothly between coordinates
   const activePieces = useMemo(() => {
     const list: { id: string; nodeId: number; player: Player; x: number; y: number }[] = [];
     for (let i = 0; i < BOARD_SIZE; i++) {
       const player = state.board[i];
       const id = state.pieceIds[i];
       if (player && id) {
-        list.push({
-          id,
-          nodeId: i,
-          player,
-          x: coords[i].x,
-          y: coords[i].y,
-        });
+        list.push({ id, nodeId: i, player, x: coords[i].x, y: coords[i].y });
       }
     }
-    // Sort by id so React keeps DOM nodes stable across slides
     list.sort((a, b) => a.id.localeCompare(b.id));
     return list;
   }, [state.board, state.pieceIds, coords]);
@@ -146,43 +277,17 @@ export function BoardSVG({
       : null;
 
   const step = (BOARD_VIEWBOX - BOARD_PADDING * 2) / 6;
-
-  // Color palette tuned for rich walnut (dark) vs honey oak (light)
-  const palette = isDark
-    ? {
-        frameOuter: '#2A1D14',
-        frameRim: '#3F2C1E',
-        boardTop: '#5E412B',
-        boardBottom: '#462E1D',
-        inlayBorder: '#7A583B',
-        grooveShadow: '#23160D',
-        grooveLight: '#7E5D40',
-        lineStroke: '#2E1E13',
-        nodeFill: '#3C281A',
-        nodeRim: '#8C6B4B',
-        coordFill: 'rgba(236, 219, 196, 0.56)',
-        grainColor: 'rgba(25, 14, 7, 0.16)',
-      }
-    : {
-        frameOuter: '#8B6847',
-        frameRim: '#A57E59',
-        boardTop: '#E2C9A6',
-        boardBottom: '#CEB086',
-        inlayBorder: '#9A744E',
-        grooveShadow: '#936F4B',
-        grooveLight: '#F3E3CA',
-        lineStroke: '#5E432B',
-        nodeFill: '#B69269',
-        nodeRim: '#6B4C31',
-        coordFill: 'rgba(66, 46, 28, 0.65)',
-        grainColor: 'rgba(110, 76, 44, 0.11)',
-      };
+  const uid = `${boardTheme}_${piecePalette}`;
 
   function getNodeAriaLabel(nodeId: number): string {
     const info = NODES[nodeId];
     const occ = state.board[nodeId];
     const occLabel =
-      occ === 'W' ? 'مهره عاجی' : occ === 'B' ? 'مهره تیره' : 'خالی';
+      occ === 'W'
+        ? `مهره ${getPlayerColorName('W', piecePalette)}`
+        : occ === 'B'
+          ? `مهره ${getPlayerColorName('B', piecePalette)}`
+          : 'خالی';
     if (capturableSet.has(nodeId)) {
       return `خانه ${info.label}، ${occLabel}، قابل حذف`;
     }
@@ -206,9 +311,26 @@ export function BoardSVG({
     );
   }
 
+  const renderGradientDefs = (player: Player, colors: PieceSkinColors) => (
+    <>
+      <radialGradient id={`face-${player}-${uid}`} cx="36%" cy="30%" r="70%">
+        <stop offset="0%" stopColor={colors.faceLight} />
+        <stop offset="62%" stopColor={colors.faceMid} />
+        <stop offset="100%" stopColor={colors.faceDark} />
+      </radialGradient>
+      <linearGradient id={`rim-${player}-${uid}`} x1="0" y1="0" x2="0" y2="1">
+        <stop offset="0%" stopColor={colors.rimTop} />
+        <stop offset="100%" stopColor={colors.rimBottom} />
+      </linearGradient>
+    </>
+  );
+
   return (
     <div
-      className="relative w-full aspect-square select-none"
+      key={shakeKey > 0 ? `board-s-${shakeKey}` : 'board-base'}
+      className={`relative w-full aspect-square select-none ${
+        shakeKey > 0 ? 'animate-board-shake' : ''
+      }`}
       data-testid="morris-board"
       dir="ltr"
     >
@@ -216,63 +338,60 @@ export function BoardSVG({
         viewBox={`0 0 ${BOARD_VIEWBOX} ${BOARD_VIEWBOX}`}
         className="w-full h-full drop-shadow-[0_18px_36px_rgba(0,0,0,0.38)] dark:drop-shadow-[0_24px_44px_rgba(0,0,0,0.62)]"
         role="group"
-        aria-label="صفحه بازی دوز ۹ مهره‌ای"
+        aria-label="صفحه بازی سه به سه قطار"
       >
         <defs>
-          <linearGradient id="boardSurfaceGrad" x1="0" y1="0" x2="1" y2="1">
-            <stop offset="0%" stopColor={palette.boardTop} />
-            <stop offset="100%" stopColor={palette.boardBottom} />
+          <linearGradient id={`boardSurface-${uid}`} x1="0" y1="0" x2="1" y2="1">
+            <stop offset="0%" stopColor={theme.boardTop} />
+            <stop offset="100%" stopColor={theme.boardBottom} />
           </linearGradient>
 
-          <linearGradient id="frameGrad" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor={palette.frameRim} />
-            <stop offset="100%" stopColor={palette.frameOuter} />
+          <linearGradient id={`frameGrad-${uid}`} x1="0" y1="0" x2="0" y2="1">
+            <stop offset="0%" stopColor={theme.frameRim} />
+            <stop offset="100%" stopColor={theme.frameOuter} />
           </linearGradient>
 
-          <pattern
-            id="woodGrain"
-            width="120"
-            height="120"
-            patternUnits="userSpaceOnUse"
-          >
-            <path
-              d="M0 12 Q30 8 60 13 T120 11 M0 31 Q35 36 70 29 T120 33 M0 52 Q25 47 65 54 T120 50 M0 74 Q40 79 80 72 T120 75 M0 96 Q30 92 75 98 T120 94 M0 112 Q28 117 64 111 T120 114"
-              stroke={palette.grainColor}
-              strokeWidth="1.6"
-              fill="none"
-            />
-          </pattern>
+          {theme.acoustic === 'wood' && (
+            <pattern id={`tex-${uid}`} width="120" height="120" patternUnits="userSpaceOnUse">
+              <path
+                d="M0 12 Q30 8 60 13 T120 11 M0 31 Q35 36 70 29 T120 33 M0 52 Q25 47 65 54 T120 50 M0 74 Q40 79 80 72 T120 75 M0 96 Q30 92 75 98 T120 94 M0 112 Q28 117 64 111 T120 114"
+                stroke={theme.grainColor}
+                strokeWidth="1.6"
+                fill="none"
+              />
+            </pattern>
+          )}
 
-          {/* Ivory piece gradients */}
-          <radialGradient id="ivoryFace" cx="38%" cy="32%" r="68%">
-            <stop offset="0%" stopColor="#FFFDF8" />
-            <stop offset="68%" stopColor="#F2EBD9" />
-            <stop offset="100%" stopColor="#D7CCB5" />
-          </radialGradient>
-          <linearGradient id="ivoryRim" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#EDE4D2" />
-            <stop offset="100%" stopColor="#B8AB92" />
-          </linearGradient>
+          {theme.acoustic === 'tile' && (
+            <pattern id={`tex-${uid}`} width="60" height="60" patternUnits="userSpaceOnUse">
+              <path
+                d="M30 0 L60 30 L30 60 L0 30 Z M30 10 L50 30 L30 50 L10 30 Z"
+                stroke={theme.grainColor}
+                strokeWidth="1.15"
+                fill="none"
+              />
+              <circle cx="30" cy="30" r="2.2" fill={theme.grainColor} />
+            </pattern>
+          )}
 
-          {/* Obsidian piece gradients with warm bronze chamfer for clear contrast on walnut */}
-          <radialGradient id="obsidianFace" cx="36%" cy="30%" r="70%">
-            <stop offset="0%" stopColor="#433D38" />
-            <stop offset="55%" stopColor="#231F1D" />
-            <stop offset="100%" stopColor="#14110F" />
-          </radialGradient>
-          <linearGradient id="obsidianRim" x1="0" y1="0" x2="0" y2="1">
-            <stop offset="0%" stopColor="#A68768" />
-            <stop offset="100%" stopColor="#5D4937" />
-          </linearGradient>
+          {theme.acoustic === 'felt' && (
+            <pattern id={`tex-${uid}`} width="24" height="24" patternUnits="userSpaceOnUse">
+              <circle cx="4" cy="4" r="0.8" fill={theme.grainColor} />
+              <circle cx="16" cy="10" r="0.8" fill={theme.grainColor} />
+              <circle cx="10" cy="20" r="0.8" fill={theme.grainColor} />
+            </pattern>
+          )}
 
-          {/* Soft drop shadow for board pieces */}
+          {renderGradientDefs('W', paletteDef.W)}
+          {renderGradientDefs('B', paletteDef.B)}
+
           <filter id="pieceShadow" x="-35%" y="-35%" width="170%" height="180%">
             <feDropShadow
               dx="0"
               dy="4"
               stdDeviation="3.5"
               floodColor="#000000"
-              floodOpacity={isDark ? '0.58' : '0.34'}
+              floodOpacity={isLightBoard ? '0.32' : '0.58'}
             />
           </filter>
 
@@ -295,14 +414,14 @@ export function BoardSVG({
           </filter>
         </defs>
 
-        {/* Outer bevel wooden frame */}
+        {/* Outer bevel frame */}
         <rect
           x="8"
           y="8"
           width={BOARD_VIEWBOX - 16}
           height={BOARD_VIEWBOX - 16}
           rx="28"
-          fill="url(#frameGrad)"
+          fill={`url(#frameGrad-${uid})`}
         />
         <rect
           x="9"
@@ -311,8 +430,8 @@ export function BoardSVG({
           height={BOARD_VIEWBOX - 18}
           rx="27"
           fill="none"
-          stroke={isDark ? 'rgba(255,235,205,0.12)' : 'rgba(255,250,240,0.45)'}
-          strokeWidth="1.5"
+          stroke={theme.frameHighlight}
+          strokeWidth="1.6"
         />
 
         {/* Inner playing field */}
@@ -322,7 +441,7 @@ export function BoardSVG({
           width={BOARD_VIEWBOX - 44}
           height={BOARD_VIEWBOX - 44}
           rx="20"
-          fill="url(#boardSurfaceGrad)"
+          fill={`url(#boardSurface-${uid})`}
         />
         <rect
           x="22"
@@ -330,9 +449,10 @@ export function BoardSVG({
           width={BOARD_VIEWBOX - 44}
           height={BOARD_VIEWBOX - 44}
           rx="20"
-          fill="url(#woodGrain)"
+          fill={`url(#tex-${uid})`}
         />
-        {/* Fine brass/wood marquetry inlay border */}
+
+        {/* Fine marquetry / brass inlay border */}
         <rect
           x="36"
           y="36"
@@ -340,19 +460,30 @@ export function BoardSVG({
           height={BOARD_VIEWBOX - 72}
           rx="12"
           fill="none"
-          stroke={palette.inlayBorder}
-          strokeWidth="1.25"
-          strokeOpacity="0.45"
+          stroke={theme.inlayBorder}
+          strokeWidth={theme.id === 'turquoise' ? '1.8' : '1.25'}
+          strokeOpacity={theme.id === 'turquoise' ? '0.62' : '0.45'}
         />
 
-        {/* Optional algebraic coordinates */}
+        {/* Subtle Persian corner rosette accents on turquoise & marble boards */}
+        {(theme.id === 'turquoise' || theme.id === 'marble') && (
+          <g aria-hidden="true" opacity="0.34" stroke={theme.inlayBorder} strokeWidth="1.2" fill="none">
+            <circle cx={BOARD_VIEWBOX / 2} cy={BOARD_VIEWBOX / 2} r="28" />
+            <polygon
+              points={getStarPoints(22, 13)}
+              transform={`translate(${BOARD_VIEWBOX / 2},${BOARD_VIEWBOX / 2})`}
+            />
+          </g>
+        )}
+
+        {/* Coordinates */}
         {showCoordinates && (
           <g
             aria-hidden="true"
             style={{ fontFamily: 'var(--font-mono)' }}
             fontSize="12"
             fontWeight="500"
-            fill={palette.coordFill}
+            fill={theme.coordFill}
             textAnchor="middle"
             dominantBaseline="central"
           >
@@ -366,20 +497,15 @@ export function BoardSVG({
               </text>
             ))}
             {RANKS.map((rank, idx) => (
-              <text
-                key={`rank-${rank}`}
-                x={31}
-                y={BOARD_PADDING + idx * step}
-              >
+              <text key={`rank-${rank}`} x={31} y={BOARD_PADDING + idx * step}>
                 {rank}
               </text>
             ))}
           </g>
         )}
 
-        {/* Recessed carved lines for the graph edges */}
+        {/* Recessed carved lines */}
         <g strokeLinecap="round" aria-hidden="true">
-          {/* Lower highlight lip */}
           {edges.map(([a, b]) => (
             <line
               key={`hl-${a}-${b}`}
@@ -387,12 +513,11 @@ export function BoardSVG({
               y1={coords[a].y + 1.5}
               x2={coords[b].x}
               y2={coords[b].y + 1.5}
-              stroke={palette.grooveLight}
+              stroke={theme.grooveLight}
               strokeWidth="6.5"
-              strokeOpacity="0.32"
+              strokeOpacity="0.36"
             />
           ))}
-          {/* Main carved dark groove */}
           {edges.map(([a, b]) => (
             <line
               key={`edge-${a}-${b}`}
@@ -400,13 +525,13 @@ export function BoardSVG({
               y1={coords[a].y}
               x2={coords[b].x}
               y2={coords[b].y}
-              stroke={palette.lineStroke}
+              stroke={theme.lineStroke}
               strokeWidth="5.2"
             />
           ))}
         </g>
 
-        {/* Subtle steady golden glow on existing active mills */}
+        {/* Active steady mill glow */}
         <g aria-hidden="true" strokeLinecap="round">
           {activeMills.map((m) => {
             const p0 = coords[m.nodes[0]];
@@ -418,15 +543,15 @@ export function BoardSVG({
                 y1={p0.y}
                 x2={p2.x}
                 y2={p2.y}
-                stroke="#D99A3B"
-                strokeWidth="7"
-                strokeOpacity="0.48"
+                stroke={theme.millStroke}
+                strokeWidth="7.5"
+                strokeOpacity="0.52"
               />
             );
           })}
         </g>
 
-        {/* Dramatic pulse on newly formed mills during capture alert */}
+        {/* Newly formed mill dramatic pulse */}
         {state.lastFormedMills.length > 0 && (
           <g aria-hidden="true" strokeLinecap="round" filter="url(#millGlow)">
             {state.lastFormedMills.map((mill) => {
@@ -439,7 +564,7 @@ export function BoardSVG({
                   y1={p0.y}
                   x2={p2.x}
                   y2={p2.y}
-                  stroke="#F4B94B"
+                  stroke={theme.millGlow}
                   strokeWidth="12"
                   className="animate-mill-pulse"
                 />
@@ -448,7 +573,7 @@ export function BoardSVG({
           </g>
         )}
 
-        {/* Last move trail (origin ghost + dashed connector) */}
+        {/* Last move trail */}
         {lastTrail && (
           <g aria-hidden="true">
             <line
@@ -456,7 +581,7 @@ export function BoardSVG({
               y1={lastTrail.from.y}
               x2={lastTrail.to.x}
               y2={lastTrail.to.y}
-              stroke={isDark ? '#8AB0CC' : '#3C6E91'}
+              stroke={isLightBoard ? '#3C6E91' : '#8AB0CC'}
               strokeWidth="3"
               strokeDasharray="6 6"
               strokeOpacity="0.72"
@@ -465,11 +590,51 @@ export function BoardSVG({
               cx={lastTrail.from.x}
               cy={lastTrail.from.y}
               r="11"
-              fill={isDark ? 'rgba(138,176,204,0.18)' : 'rgba(60,110,145,0.16)'}
-              stroke={isDark ? '#8AB0CC' : '#3C6E91'}
+              fill={isLightBoard ? 'rgba(60,110,145,0.16)' : 'rgba(138,176,204,0.18)'}
+              stroke={isLightBoard ? '#3C6E91' : '#8AB0CC'}
               strokeWidth="2"
               strokeDasharray="3 3"
               strokeOpacity="0.82"
+            />
+          </g>
+        )}
+
+        {/* Hint guide overlay */}
+        {hintMove && (
+          <g aria-hidden="true" pointerEvents="none">
+            {hintMove.from !== null && (
+              <>
+                <line
+                  x1={coords[hintMove.from].x}
+                  y1={coords[hintMove.from].y}
+                  x2={coords[hintMove.to].x}
+                  y2={coords[hintMove.to].y}
+                  stroke={theme.millGlow}
+                  strokeWidth="4.5"
+                  strokeDasharray="7 5"
+                  strokeLinecap="round"
+                  opacity="0.92"
+                />
+                <circle
+                  cx={coords[hintMove.from].x}
+                  cy={coords[hintMove.from].y}
+                  r={PIECE_RADIUS + 8}
+                  fill="none"
+                  stroke={theme.millGlow}
+                  strokeWidth="3"
+                  strokeDasharray="5 4"
+                  className="animate-capture-ring"
+                />
+              </>
+            )}
+            <circle
+              cx={coords[hintMove.to].x}
+              cy={coords[hintMove.to].y}
+              r={hintMove.type === 'CAPTURE' ? PIECE_RADIUS + 10 : 19}
+              fill="rgba(244, 185, 75, 0.25)"
+              stroke={theme.millGlow}
+              strokeWidth="3.5"
+              className="animate-valid-breathe"
             />
           </g>
         )}
@@ -482,19 +647,13 @@ export function BoardSVG({
             const isHovered = hoveredNode === node.id;
             return (
               <g key={`socket-${node.id}`}>
-                <circle
-                  cx={x}
-                  cy={y}
-                  r="9.5"
-                  fill={palette.grooveShadow}
-                  opacity="0.52"
-                />
+                <circle cx={x} cy={y} r="9.8" fill={theme.grooveShadow} opacity="0.54" />
                 <circle
                   cx={x}
                   cy={y}
                   r="8"
-                  fill={palette.nodeFill}
-                  stroke={palette.nodeRim}
+                  fill={theme.nodeFill}
+                  stroke={theme.nodeRim}
                   strokeWidth="1.6"
                 />
                 {isValid && (
@@ -502,16 +661,16 @@ export function BoardSVG({
                     <circle
                       cx={x}
                       cy={y}
-                      r="16"
-                      fill="rgba(95, 166, 125, 0.24)"
-                      stroke={isDark ? '#72C293' : '#2D7A4F'}
-                      strokeWidth="2.4"
+                      r="16.5"
+                      fill="rgba(95, 196, 138, 0.24)"
+                      stroke={isLightBoard ? '#247348' : '#72D99B'}
+                      strokeWidth="2.5"
                     />
                     <circle
                       cx={x}
                       cy={y}
                       r={isHovered ? 8.5 : 6}
-                      fill={isDark ? '#72C293' : '#2D7A4F'}
+                      fill={isLightBoard ? '#247348' : '#72D99B'}
                     />
                   </g>
                 )}
@@ -520,16 +679,16 @@ export function BoardSVG({
           })}
         </g>
 
-        {/* Subtle last-placed highlight ring (when last action was PLACE) */}
+        {/* Subtle last-placed highlight ring */}
         {state.lastActionMove?.type === 'PLACE' && (
           <circle
             cx={coords[state.lastActionMove.to].x}
             cy={coords[state.lastActionMove.to].y}
-            r={PIECE_RADIUS + 6}
+            r={PIECE_RADIUS + 6.5}
             fill="none"
-            stroke={isDark ? '#8AB0CC' : '#3C6E91'}
+            stroke={isLightBoard ? '#3C6E91' : '#8AB0CC'}
             strokeWidth="2"
-            strokeOpacity="0.65"
+            strokeOpacity="0.68"
             aria-hidden="true"
           />
         )}
@@ -544,23 +703,22 @@ export function BoardSVG({
               pointerEvents="none"
               aria-hidden="true"
             >
-              <circle
-                r={PIECE_RADIUS - 1}
-                fill={state.currentPlayer === 'W' ? 'url(#ivoryFace)' : 'url(#obsidianFace)'}
-                stroke={state.currentPlayer === 'W' ? '#F8F3E8' : '#A68768'}
-                strokeWidth="2"
-              />
+              {renderPieceGeometry(pieceShape, PIECE_RADIUS - 1, {
+                fill: `url(#face-${state.currentPlayer}-${uid})`,
+                stroke: paletteDef[state.currentPlayer].rimTop,
+                strokeWidth: 2,
+              })}
             </g>
           )}
 
-        {/* Animated active pieces positioned via CSS transform so slides & flights animate smoothly */}
+        {/* Animated active pieces */}
         <g aria-hidden="true">
           {activePieces.map((piece) => {
-            const isWhite = piece.player === 'W';
+            const c = paletteDef[piece.player];
             const isSelected = selectedNode === piece.nodeId;
             const isCapturable = capturableSet.has(piece.nodeId);
             const isLastDest = state.lastActionMove?.to === piece.nodeId;
-            const offsetY = isSelected ? -5 : 0;
+            const offsetY = isSelected ? -6 : 0;
 
             return (
               <g
@@ -574,20 +732,18 @@ export function BoardSVG({
                   className="animate-piece-place"
                   filter={isSelected ? 'url(#pieceLiftedShadow)' : 'url(#pieceShadow)'}
                 >
-                  {/* Selection halo */}
                   {isSelected && (
                     <circle
-                      r={PIECE_RADIUS + 7}
-                      fill="rgba(217, 154, 59, 0.22)"
-                      stroke="#F4B94B"
+                      r={PIECE_RADIUS + 8}
+                      fill="rgba(244, 185, 75, 0.22)"
+                      stroke={theme.millGlow}
                       strokeWidth="3"
                     />
                   )}
 
-                  {/* Capturable target ring */}
                   {isCapturable && (
                     <circle
-                      r={PIECE_RADIUS + 7.5}
+                      r={PIECE_RADIUS + 8}
                       fill="rgba(214, 75, 62, 0.16)"
                       stroke="#E05245"
                       strokeWidth="3"
@@ -596,49 +752,42 @@ export function BoardSVG({
                     />
                   )}
 
-                  {/* Piece bevel base */}
-                  <circle
-                    cy="2.2"
-                    r={PIECE_RADIUS}
-                    fill={isWhite ? 'url(#ivoryRim)' : 'url(#obsidianRim)'}
-                  />
-                  {/* Piece face */}
-                  <circle
-                    r={PIECE_RADIUS - 2.2}
-                    fill={isWhite ? 'url(#ivoryFace)' : 'url(#obsidianFace)'}
-                  />
-                  {/* Lathe concentric rings */}
-                  <circle
-                    r={PIECE_RADIUS - 7}
-                    fill="none"
-                    stroke={isWhite ? '#CFC3AD' : '#5E4D3E'}
-                    strokeWidth="1.4"
-                  />
-                  <circle
-                    r={PIECE_RADIUS - 13}
-                    fill="none"
-                    stroke={isWhite ? '#DBD1BE' : '#4A3C31'}
-                    strokeWidth="1.1"
-                  />
+                  {/* Bevel base */}
+                  <g transform="translate(0, 2.4)">
+                    {renderPieceGeometry(pieceShape, PIECE_RADIUS, {
+                      fill: `url(#rim-${piece.player}-${uid})`,
+                    })}
+                  </g>
+
+                  {/* Face */}
+                  {renderPieceGeometry(pieceShape, PIECE_RADIUS - 2.2, {
+                    fill: `url(#face-${piece.player}-${uid})`,
+                  })}
+
+                  {/* Inner decorative groove rings / facets */}
+                  {renderPieceGeometry(pieceShape, PIECE_RADIUS - 7, {
+                    fill: 'none',
+                    stroke: c.ringOuter,
+                    strokeWidth: 1.4,
+                  })}
+                  {renderPieceGeometry(pieceShape, PIECE_RADIUS - 13, {
+                    fill: 'none',
+                    stroke: c.ringInner,
+                    strokeWidth: 1.1,
+                  })}
+
                   {/* Specular rim highlight */}
                   <path
                     d={`M ${-PIECE_RADIUS + 9} ${-PIECE_RADIUS + 14} A ${PIECE_RADIUS - 6} ${PIECE_RADIUS - 6} 0 0 1 ${PIECE_RADIUS - 14} ${-PIECE_RADIUS + 9}`}
-                    stroke={
-                      isWhite
-                        ? 'rgba(255,255,255,0.82)'
-                        : 'rgba(235,204,166,0.42)'
-                    }
+                    stroke={c.specular}
                     strokeWidth="2.2"
                     strokeLinecap="round"
                     fill="none"
                   />
-                  {/* Small quiet center dimple on last moved piece */}
+
+                  {/* Subtle center dimple on last moved piece */}
                   {isLastDest && !isCapturable && (
-                    <circle
-                      r="3"
-                      fill={isWhite ? '#8C6E52' : '#E3C39B'}
-                      opacity="0.72"
-                    />
+                    <circle r="3.2" fill={c.centerDot} opacity="0.82" />
                   )}
                 </g>
               </g>
@@ -649,23 +798,39 @@ export function BoardSVG({
         {/* Capture shrink/fade ghosts */}
         <g aria-hidden="true" pointerEvents="none">
           {ghostRemovals.map((g) => (
-            <g
-              key={g.id}
-              style={{ transform: `translate(${g.x}px, ${g.y}px)` }}
-            >
+            <g key={g.id} style={{ transform: `translate(${g.x}px, ${g.y}px)` }}>
               <g className="animate-piece-capture">
-                <circle
-                  r={PIECE_RADIUS - 1}
-                  fill={g.player === 'W' ? 'url(#ivoryFace)' : 'url(#obsidianFace)'}
-                  stroke="#E05245"
-                  strokeWidth="3"
-                />
+                {renderPieceGeometry(pieceShape, PIECE_RADIUS - 1, {
+                  fill: `url(#face-${g.player}-${uid})`,
+                  stroke: '#E05245',
+                  strokeWidth: 3,
+                })}
               </g>
             </g>
           ))}
         </g>
 
-        {/* Interactive accessible hit targets on top of all visual layers */}
+        {/* Lightweight spark particles on Mill / Capture */}
+        <g aria-hidden="true" pointerEvents="none">
+          {particles.map((pt) => (
+            <circle
+              key={pt.id}
+              cx={pt.x}
+              cy={pt.y}
+              r={pt.r}
+              fill={pt.color}
+              className="animate-spark-burst"
+              style={
+                {
+                  '--spark-dx': `${pt.dx.toFixed(1)}px`,
+                  '--spark-dy': `${pt.dy.toFixed(1)}px`,
+                } as React.CSSProperties
+              }
+            />
+          ))}
+        </g>
+
+        {/* Interactive accessible hit targets (generous 32px SVG radius for thumbs!) */}
         <g>
           {NODES.map((node) => {
             const { x, y } = coords[node.id];
@@ -675,7 +840,7 @@ export function BoardSVG({
                 key={`hit-${node.id}`}
                 cx={x}
                 cy={y}
-                r="31"
+                r="32"
                 fill="transparent"
                 role="button"
                 tabIndex={clickable ? 0 : -1}
@@ -689,10 +854,7 @@ export function BoardSVG({
                     ? 'cursor-pointer focus:outline-none focus-visible:outline-none focus-visible:stroke-[#F4B94B] focus-visible:stroke-[3]'
                     : 'cursor-default focus:outline-none'
                 }
-                onMouseDown={(e) => {
-                  // Prevent browser's rectangular SVG bounding-box outline on mouse/touch clicks
-                  e.preventDefault();
-                }}
+                onMouseDown={(e) => e.preventDefault()}
                 onMouseEnter={() => clickable && setHoveredNode(node.id)}
                 onMouseLeave={() =>
                   setHoveredNode((curr) => (curr === node.id ? null : curr))

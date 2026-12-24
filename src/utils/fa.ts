@@ -1,3 +1,6 @@
+import { Difficulty, PiecePaletteId, Player } from '../game/types';
+import { getPiecePalette } from '../game/themes';
+
 const PERSIAN_DIGITS = ['۰', '۱', '۲', '۳', '۴', '۵', '۶', '۷', '۸', '۹'];
 
 export function toFaDigits(value: number | string): string {
@@ -11,6 +14,24 @@ export function formatFaDuration(ms: number): string {
   return `${toFaDigits(m)}:${toFaDigits(s.toString().padStart(2, '0'))}`;
 }
 
-export function getPlayerColorName(player: 'W' | 'B'): string {
-  return player === 'W' ? 'عاجی' : 'تیره';
+export function getPlayerColorName(
+  player: Player,
+  paletteId: PiecePaletteId = 'classic'
+): string {
+  const p = getPiecePalette(paletteId);
+  return player === 'W' ? p.whiteName : p.blackName;
+}
+
+export function getDifficultyLabel(difficulty: Difficulty): string {
+  if (difficulty === 'easy') return 'آسان';
+  if (difficulty === 'medium') return 'متوسط';
+  if (difficulty === 'hard') return 'سخت';
+  return 'غیرممکن';
+}
+
+export function getDifficultyHint(difficulty: Difficulty): string {
+  if (difficulty === 'easy') return 'مبتدی';
+  if (difficulty === 'medium') return 'متعادل';
+  if (difficulty === 'hard') return 'حرفه‌ای';
+  return 'استاد بزرگ';
 }

@@ -48,6 +48,10 @@ interface SearchContext {
   deadline: number;
   aborted: boolean;
   killers: number[][];
+  history: Int32Array;
+  useHistory: boolean;
+  usePVS: boolean;
+  evalMode: 'medium' | 'hard' | 'impossible';
 }
 
 interface InternalMove {
@@ -128,8 +132,28 @@ function createSearchContext(
     nodes: 0,
     deadline: timeLimitMs > 0 ? performance.now() + timeLimitMs : Infinity,
     aborted: false,
-    killers: Array.from({ length: 16 }, () => [-1, -1]),
+    killers: Array.from({ length: 24 }, () => [-1, -1]),
+    history: new Int32Array(24 * 25),
+    useHistory: false,
+    usePVS: false,
+    evalMode: 'hard',
   };
+}
+
+function moveHistoryIdx(m: InternalMove): number {
+  return (m.from + 1) * 24 + m.to;
+}
+
+function scoreToTT(score: number, ply: number): number {
+  if (score >= WIN_SCORE - 100) return score + ply;
+  if (score <= -WIN_SCORE + 100) return score - ply;
+  return score;
+}
+
+function scoreFromTT(score: number, ply: number): number {
+  if (score >= WIN_SCORE - 100) return score - ply;
+  if (score <= -WIN_SCORE + 100) return score + ply;
+  return score;
 }
 
 function formsMillAt(
@@ -313,6 +337,7 @@ function generateOrderedMoves(
       if (key === ttMoveKey) m.orderScore += 10000;
       else if (key === killers[0]) m.orderScore += 300;
       else if (key === killers[1]) m.orderScore += 200;
+      if (ctx.useHistory) m.orderScore += Math.min(180, ctx.history[moveHistoryIdx(m)] >> 3);
       moves.push(m);
     }
   } else if (isFlying(ctx, p)) {
@@ -362,6 +387,7 @@ function generateOrderedMoves(
         if (key === ttMoveKey) m.orderScore += 10000;
         else if (key === killers[0]) m.orderScore += 300;
         else if (key === killers[1]) m.orderScore += 200;
+        if (ctx.useHistory) m.orderScore += Math.min(180, ctx.history[moveHistoryIdx(m)] >> 3);
         moves.push(m);
       }
     }
@@ -739,13 +765,141 @@ function evaluateHard(ctx: SearchContext): number {
   return score;
 }
 
+/**
+ * Grandmaster ("Impossible") heuristic:
+ * Combines material dominance, double/shuttle-mill traps, open fork intersections,
+ * protected closed mills, true legal mobility & zugzwang/trapping pressure,
+ * opponent piece starvation, and opening junction theory.
+ */
+function evaluateImpossible(ctx: SearchContext): number {
+  const base = evaluateHard(ctx);
+  const me = ctx.rootPlayer;
+  const opp = (-me) as 1 | -1;
+  const b = ctx.board;
+  const adj = ctx.adj;
+  const mills = ctx.mills;
+
+  const myUnplaced = getUnplaced(ctx, me);
+  const oppUnplaced = getUnplaced(ctx, opp);
+  const myOnBoard = getOnBoard(ctx, me);
+  const oppOnBoard = getOnBoard(ctx, opp);
+  const isPlacing = myUnplaced > 0 || oppUnplaced > 0;
+
+  let bonus = 0;
+
+  // Extra material sensitivity in endgame (every piece matters exponentially closer to 3)
+  if (!isPlacing) {
+    if (oppOnBoard === 3 && !ctx.flyingEnabled) bonus += 260;
+    if (myOnBoard === 3 && !ctx.flyingEnabled) bonus -= 260;
+    if (oppOnBoard === 4 && myOnBoard >= 5) bonus += 95;
+    if (myOnBoard === 4 && oppOnBoard >= 5) bonus -= 95;
+  }
+
+  // Opening control: reward pieces with high unblocked line flexibility
+  let myOpenLines = 0;
+  let oppOpenLines = 0;
+  let myFork2Nodes = new Uint8Array(BOARD_SIZE);
+  let oppFork2Nodes = new Uint8Array(BOARD_SIZE);
+  let myProtectedPieces = 0;
+  let oppProtectedPieces = 0;
+  const myInMill = new Uint8Array(BOARD_SIZE);
+  const oppInMill = new Uint8Array(BOARD_SIZE);
+
+  for (let i = 0; i < mills.length; i++) {
+    const [m0, m1, m2] = mills[i];
+    const v0 = b[m0];
+    const v1 = b[m1];
+    const v2 = b[m2];
+    const hasMe = v0 === me || v1 === me || v2 === me;
+    const hasOpp = v0 === opp || v1 === opp || v2 === opp;
+
+    if (hasMe && !hasOpp) {
+      const cnt = (v0 === me ? 1 : 0) + (v1 === me ? 1 : 0) + (v2 === me ? 1 : 0);
+      myOpenLines += cnt;
+      if (cnt === 3) {
+        myInMill[m0] = 1;
+        myInMill[m1] = 1;
+        myInMill[m2] = 1;
+      } else if (cnt === 1 && isPlacing) {
+        if (v0 === 0) myFork2Nodes[m0]++;
+        if (v1 === 0) myFork2Nodes[m1]++;
+        if (v2 === 0) myFork2Nodes[m2]++;
+      } else if (cnt === 2) {
+        // Double-threat empty intersection bonus
+        const empty = v0 === 0 ? m0 : v1 === 0 ? m1 : m2;
+        if (v0 === 0 || v1 === 0 || v2 === 0) {
+          myFork2Nodes[empty] += 2;
+        }
+      }
+    } else if (hasOpp && !hasMe) {
+      const cnt = (v0 === opp ? 1 : 0) + (v1 === opp ? 1 : 0) + (v2 === opp ? 1 : 0);
+      oppOpenLines += cnt;
+      if (cnt === 3) {
+        oppInMill[m0] = 1;
+        oppInMill[m1] = 1;
+        oppInMill[m2] = 1;
+      } else if (cnt === 1 && isPlacing) {
+        if (v0 === 0) oppFork2Nodes[m0]++;
+        if (v1 === 0) oppFork2Nodes[m1]++;
+        if (v2 === 0) oppFork2Nodes[m2]++;
+      } else if (cnt === 2) {
+        const empty = v0 === 0 ? m0 : v1 === 0 ? m1 : m2;
+        if (v0 === 0 || v1 === 0 || v2 === 0) {
+          oppFork2Nodes[empty] += 2;
+        }
+      }
+    }
+  }
+
+  for (let i = 0; i < BOARD_SIZE; i++) {
+    if (myInMill[i]) myProtectedPieces++;
+    if (oppInMill[i]) oppProtectedPieces++;
+    if (b[i] === 0) {
+      if (myFork2Nodes[i] >= 3) bonus += isPlacing ? 68 : 42;
+      if (oppFork2Nodes[i] >= 3) bonus -= isPlacing ? 68 : 42;
+    }
+  }
+
+  bonus += (myOpenLines - oppOpenLines) * (isPlacing ? 16 : 9);
+  bonus += (myProtectedPieces - oppProtectedPieces) * (isPlacing ? 14 : 26);
+
+  // Check if opponent's non-mill pieces are mostly pinned (severe tactical threat)
+  let myUnprotectedMobile = 0;
+  let oppUnprotectedMobile = 0;
+  if (!isPlacing) {
+    for (let i = 0; i < BOARD_SIZE; i++) {
+      const p = b[i];
+      if (p === 0) continue;
+      const nbrs = adj[i];
+      let free = 0;
+      for (let j = 0; j < nbrs.length; j++) {
+        if (b[nbrs[j]] === 0) free++;
+      }
+      if (p === me && !myInMill[i] && free > 0) myUnprotectedMobile++;
+      if (p === opp && !oppInMill[i] && free > 0) oppUnprotectedMobile++;
+    }
+    bonus += (myUnprotectedMobile - oppUnprotectedMobile) * 28;
+  }
+
+  // Slight tempo preference when side to move is in a sharp position
+  bonus += ctx.currentPlayer === me ? 14 : -14;
+
+  return base + bonus;
+}
+
+function evaluatePosition(ctx: SearchContext): number {
+  if (ctx.evalMode === 'impossible') return evaluateImpossible(ctx);
+  if (ctx.evalMode === 'hard') return evaluateHard(ctx);
+  return evaluateMedium(ctx);
+}
+
 function alphaBeta(
   ctx: SearchContext,
   depth: number,
   ply: number,
   alpha: number,
   beta: number,
-  useHard: boolean
+  useTT: boolean
 ): number {
   ctx.nodes++;
   if ((ctx.nodes & 1023) === 0 && performance.now() >= ctx.deadline) {
@@ -771,31 +925,32 @@ function alphaBeta(
   }
 
   if (depth <= 0 && !ctx.captureMode) {
-    return useHard ? evaluateHard(ctx) : evaluateMedium(ctx);
+    return evaluatePosition(ctx);
   }
 
-  // Soft cap on capture extension at very deep plies
+  // Cap capture extension to keep deep searches responsive on phones
   if (depth <= -2) {
-    return useHard ? evaluateHard(ctx) : evaluateMedium(ctx);
+    return evaluatePosition(ctx);
   }
 
   const isMax = p === ctx.rootPlayer;
-  const ttKey = useHard ? `${ctx.hashHi.toString(16)}_${ctx.hashLo.toString(16)}` : '';
+  const ttKey = useTT ? `${ctx.hashHi.toString(16)}_${ctx.hashLo.toString(16)}` : '';
   let ttMoveKey = -1;
 
-  if (useHard) {
+  if (useTT) {
     const entry = ctx.tt.get(ttKey);
     if (entry) {
       ttMoveKey = entry.bestMoveKey;
       if (entry.depth >= depth) {
-        if (entry.flag === 0) return entry.score;
-        if (entry.flag === 1 && entry.score >= beta) return entry.score;
-        if (entry.flag === 2 && entry.score <= alpha) return entry.score;
+        const s = scoreFromTT(entry.score, ply);
+        if (entry.flag === 0) return s;
+        if (entry.flag === 1 && s >= beta) return s;
+        if (entry.flag === 2 && s <= alpha) return s;
       }
     }
   }
 
-  const moves = generateOrderedMoves(ctx, ply, ttMoveKey, useHard);
+  const moves = generateOrderedMoves(ctx, ply, ttMoveKey, useTT);
   if (moves.length === 0) {
     return isMax ? -WIN_SCORE + ply : WIN_SCORE - ply;
   }
@@ -810,7 +965,25 @@ function alphaBeta(
     const undo = makeMove(ctx, m);
     // Keep search depth for mandatory capture resolution so mills are never truncated at horizon
     const nextDepth = ctx.captureMode ? depth : depth - 1;
-    const score = alphaBeta(ctx, nextDepth, ply + 1, alpha, beta, useHard);
+
+    let score: number;
+    if (ctx.usePVS && i > 0 && nextDepth >= 1 && !ctx.captureMode) {
+      // Zero-window scout search (PVS / NegaScout)
+      if (isMax) {
+        score = alphaBeta(ctx, nextDepth, ply + 1, alpha, alpha + 1, useTT);
+        if (!ctx.aborted && score > alpha && score < beta) {
+          score = alphaBeta(ctx, nextDepth, ply + 1, alpha, beta, useTT);
+        }
+      } else {
+        score = alphaBeta(ctx, nextDepth, ply + 1, beta - 1, beta, useTT);
+        if (!ctx.aborted && score < beta && score > alpha) {
+          score = alphaBeta(ctx, nextDepth, ply + 1, alpha, beta, useTT);
+        }
+      }
+    } else {
+      score = alphaBeta(ctx, nextDepth, ply + 1, alpha, beta, useTT);
+    }
+
     unmakeMove(ctx, m, undo);
 
     if (ctx.aborted) return 0;
@@ -830,22 +1003,31 @@ function alphaBeta(
     }
 
     if (alpha >= beta) {
-      if (useHard && ply < ctx.killers.length && m.type !== 2) {
+      if (useTT && ply < ctx.killers.length && m.type !== 2) {
         const key = encodeMoveKey(m);
         if (ctx.killers[ply][0] !== key) {
           ctx.killers[ply][1] = ctx.killers[ply][0];
           ctx.killers[ply][0] = key;
+        }
+        if (ctx.useHistory && depth > 0) {
+          const hIdx = moveHistoryIdx(m);
+          ctx.history[hIdx] = Math.min(2000, ctx.history[hIdx] + depth * depth);
         }
       }
       break;
     }
   }
 
-  if (useHard && ctx.tt.size < 250_000) {
+  if (useTT && ctx.tt.size < 350_000) {
     let flag: 0 | 1 | 2 = 0;
     if (bestScore <= origAlpha) flag = 2;
     else if (bestScore >= origBeta) flag = 1;
-    ctx.tt.set(ttKey, { depth, score: bestScore, flag, bestMoveKey });
+    ctx.tt.set(ttKey, {
+      depth,
+      score: scoreToTT(bestScore, ply),
+      flag,
+      bestMoveKey,
+    });
   }
 
   return bestScore;
@@ -862,8 +1044,7 @@ function chooseEasyMove(state: GameState): AISearchResult {
   const opp = (-me) as 1 | -1;
 
   if (state.captureMode) {
-    // Capture a random legal piece (slight preference to break an opponent 2-in-a-row 40% of the time)
-    if (Math.random() < 0.4) {
+    if (Math.random() < 0.3) {
       const threatening = legal.filter((m) => wouldFormMillIfPlaced(ctx, m.to, opp));
       if (threatening.length > 0) {
         const pick = threatening[Math.floor(Math.random() * threatening.length)];
@@ -874,20 +1055,20 @@ function chooseEasyMove(state: GameState): AISearchResult {
     return { move: pick, depth: 1, score: 0, nodesSearched: legal.length };
   }
 
-  // 50% probability to take an obvious immediate Mill
+  // 35% chance to notice an immediate Mill
   const immediateMills = legal.filter((m) =>
     m.type === 'PLACE'
       ? wouldFormMillIfPlaced(ctx, m.to, me)
       : m.from !== null && wouldFormMillIfMoved(ctx, m.from, m.to, me)
   );
-  if (immediateMills.length > 0 && Math.random() < 0.5) {
+  if (immediateMills.length > 0 && Math.random() < 0.35) {
     const pick = immediateMills[Math.floor(Math.random() * immediateMills.length)];
     return { move: pick, depth: 1, score: 50, nodesSearched: legal.length };
   }
 
-  // 35% probability to block an actual immediate opponent Mill
+  // 20% chance to block an immediate opponent Mill
   const blocks = legal.filter((m) => isThreatenedByPlayer(ctx, m.to, opp));
-  if (blocks.length > 0 && Math.random() < 0.35) {
+  if (blocks.length > 0 && Math.random() < 0.2) {
     const pick = blocks[Math.floor(Math.random() * blocks.length)];
     return { move: pick, depth: 1, score: 20, nodesSearched: legal.length };
   }
@@ -896,7 +1077,7 @@ function chooseEasyMove(state: GameState): AISearchResult {
   return { move: pick, depth: 1, score: 0, nodesSearched: legal.length };
 }
 
-function chooseMediumMove(state: GameState): AISearchResult {
+function chooseMediumMove(state: GameState, timeLimitMs = 1000): AISearchResult {
   const legal = getLegalMoves(state);
   if (legal.length === 0) {
     throw new Error('No legal moves available for AI');
@@ -905,7 +1086,8 @@ function chooseMediumMove(state: GameState): AISearchResult {
     return { move: legal[0], depth: 1, score: 0, nodesSearched: 1 };
   }
 
-  const ctx = createSearchContext(state, 1800);
+  const ctx = createSearchContext(state, timeLimitMs);
+  ctx.evalMode = 'medium';
   const targetDepth = 3;
   const moves = generateOrderedMoves(ctx, 0, -1, true);
   let bestMoves: InternalMove[] = [moves[0]];
@@ -928,6 +1110,7 @@ function chooseMediumMove(state: GameState): AISearchResult {
     }
   }
 
+  // Tiny club-player variety: among near-equal top moves keep natural play
   const pick = bestMoves[Math.floor(Math.random() * bestMoves.length)];
   return {
     move: {
@@ -942,7 +1125,7 @@ function chooseMediumMove(state: GameState): AISearchResult {
   };
 }
 
-function chooseHardMove(state: GameState, timeLimitMs = 1500): AISearchResult {
+function chooseHardMove(state: GameState, timeLimitMs = 1200): AISearchResult {
   const legal = getLegalMoves(state);
   if (legal.length === 0) {
     throw new Error('No legal moves available for AI');
@@ -952,23 +1135,23 @@ function chooseHardMove(state: GameState, timeLimitMs = 1500): AISearchResult {
   }
 
   const ctx = createSearchContext(state, timeLimitMs);
+  ctx.evalMode = 'hard';
   const branching = legal.length;
   const bothPlaced = state.unplaced.W === 0 && state.unplaced.B === 0;
 
-  // Adaptive max depth targeting 5–6 based on game phase and branching factor
-  let maxDepth = 5;
+  // Hard searches depth 4–6 (clearly stronger than Medium depth 3, leaves room for Impossible)
+  let maxDepth = 4;
   if (bothPlaced && branching <= 20) {
-    maxDepth = 6;
+    maxDepth = 5;
   }
   if (bothPlaced && branching <= 10) {
-    maxDepth = 7;
+    maxDepth = 6;
   }
 
   let bestMove: InternalMove = generateOrderedMoves(ctx, 0, -1, true)[0];
   let bestScore = -INF;
   let completedDepth = 0;
 
-  // Iterative deepening with transposition table reuse for crisp move ordering
   for (let depth = 1; depth <= maxDepth; depth++) {
     const ttKey = `${ctx.hashHi.toString(16)}_${ctx.hashLo.toString(16)}`;
     const rootTT = ctx.tt.get(ttKey);
@@ -1007,14 +1190,128 @@ function chooseHardMove(state: GameState, timeLimitMs = 1500): AISearchResult {
 
       ctx.tt.set(ttKey, {
         depth,
-        score: bestScore,
+        score: scoreToTT(bestScore, 0),
         flag: 0,
         bestMoveKey: encodeMoveKey(bestMove),
       });
 
-      // Found forced win — stop searching deeper
-      if (bestScore >= WIN_SCORE - 20) break;
+      if (bestScore >= WIN_SCORE - 40) break;
     }
+  }
+
+  return {
+    move: {
+      type:
+        bestMove.type === 0 ? 'PLACE' : bestMove.type === 1 ? 'MOVE' : 'CAPTURE',
+      from: bestMove.from === -1 ? null : bestMove.from,
+      to: bestMove.to,
+      player: toStrPlayer(ctx.rootPlayer),
+    },
+    depth: Math.max(1, completedDepth),
+    score: bestScore,
+    nodesSearched: ctx.nodes,
+  };
+}
+
+/**
+ * Grandmaster "Impossible" tier:
+ * Iterative deepening + Aspiration windows + PVS (NegaScout) + History heuristic +
+ * Killer moves + TT mate-score normalization + enhanced tactical/trap evaluation.
+ */
+function chooseImpossibleMove(state: GameState, timeLimitMs = 2600): AISearchResult {
+  const legal = getLegalMoves(state);
+  if (legal.length === 0) {
+    throw new Error('No legal moves available for AI');
+  }
+  if (legal.length === 1) {
+    return { move: legal[0], depth: 1, score: 0, nodesSearched: 1 };
+  }
+
+  const ctx = createSearchContext(state, timeLimitMs);
+  ctx.evalMode = 'impossible';
+  ctx.useHistory = true;
+  ctx.usePVS = true;
+
+  const branching = legal.length;
+  const bothPlaced = state.unplaced.W === 0 && state.unplaced.B === 0;
+
+  let maxDepth = 7;
+  if (bothPlaced && branching <= 22) maxDepth = 8;
+  if (bothPlaced && branching <= 14) maxDepth = 9;
+  if (bothPlaced && branching <= 8) maxDepth = 11;
+
+  let bestMove: InternalMove = generateOrderedMoves(ctx, 0, -1, true)[0];
+  let bestScore = 0;
+  let completedDepth = 0;
+
+  const searchRoot = (depth: number, alphaInit: number, betaInit: number) => {
+    const ttKey = `${ctx.hashHi.toString(16)}_${ctx.hashLo.toString(16)}`;
+    const rootTT = ctx.tt.get(ttKey);
+    const moves = generateOrderedMoves(ctx, 0, rootTT?.bestMoveKey ?? -1, true);
+
+    let iterBestMove = moves[0];
+    let iterBestScore = -INF;
+    let alpha = alphaInit;
+    const beta = betaInit;
+
+    for (let i = 0; i < moves.length; i++) {
+      const m = moves[i];
+      const undo = makeMove(ctx, m);
+      const nextDepth = ctx.captureMode ? depth : depth - 1;
+      let score: number;
+      if (i > 0 && nextDepth >= 1 && !ctx.captureMode) {
+        score = alphaBeta(ctx, nextDepth, 1, alpha, alpha + 1, true);
+        if (!ctx.aborted && score > alpha && score < beta) {
+          score = alphaBeta(ctx, nextDepth, 1, alpha, beta, true);
+        }
+      } else {
+        score = alphaBeta(ctx, nextDepth, 1, alpha, beta, true);
+      }
+      unmakeMove(ctx, m, undo);
+
+      if (ctx.aborted) return null;
+
+      if (score > iterBestScore) {
+        iterBestScore = score;
+        iterBestMove = m;
+      }
+      if (score > alpha) alpha = score;
+      if (alpha >= beta) break;
+    }
+
+    return { move: iterBestMove, score: iterBestScore };
+  };
+
+  for (let depth = 1; depth <= maxDepth; depth++) {
+    let result: { move: InternalMove; score: number } | null = null;
+    if (depth >= 4 && Math.abs(bestScore) < WIN_SCORE - 200) {
+      const window = 90;
+      const aspAlpha = bestScore - window;
+      const aspBeta = bestScore + window;
+      result = searchRoot(depth, aspAlpha, aspBeta);
+      if (result && (result.score <= aspAlpha || result.score >= aspBeta)) {
+        // Re-search with full window when aspiration misses
+        result = searchRoot(depth, -INF, INF);
+      }
+    } else {
+      result = searchRoot(depth, -INF, INF);
+    }
+
+    if (!result || ctx.aborted) break;
+
+    bestMove = result.move;
+    bestScore = result.score;
+    completedDepth = depth;
+
+    const ttKey = `${ctx.hashHi.toString(16)}_${ctx.hashLo.toString(16)}`;
+    ctx.tt.set(ttKey, {
+      depth,
+      score: scoreToTT(bestScore, 0),
+      flag: 0,
+      bestMoveKey: encodeMoveKey(bestMove),
+    });
+
+    if (bestScore >= WIN_SCORE - 40) break;
   }
 
   return {
@@ -1034,11 +1331,17 @@ function chooseHardMove(state: GameState, timeLimitMs = 1500): AISearchResult {
 export function computeBestMove(
   state: GameState,
   difficulty: Difficulty,
-  timeLimitMs = 1500
+  timeLimitMs?: number
 ): AISearchResult {
   if (difficulty === 'easy') return chooseEasyMove(state);
-  if (difficulty === 'medium') return chooseMediumMove(state);
-  return chooseHardMove(state, timeLimitMs);
+  if (difficulty === 'medium') return chooseMediumMove(state, timeLimitMs ?? 1000);
+  if (difficulty === 'hard') return chooseHardMove(state, timeLimitMs ?? 1200);
+  return chooseImpossibleMove(state, timeLimitMs ?? 2400);
+}
+
+/** Suggests a strong tactical move for the Hint button */
+export function computeHintMove(state: GameState, timeLimitMs = 950): AISearchResult {
+  return chooseImpossibleMove(state, timeLimitMs);
 }
 
 /** Utility exposed for tests/diagnostics */

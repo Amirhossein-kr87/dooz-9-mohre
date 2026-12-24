@@ -83,12 +83,38 @@
   }
 }
 
+@keyframes spark-burst {
+  0% {
+    opacity: 1;
+    transform: translate(0, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(var(--spark-dx), var(--spark-dy)) scale(0.15);
+  }
+}
+
+@keyframes board-shake {
+  0%, 100% {
+    transform: translate3d(0, 0, 0);
+  }
+  20% {
+    transform: translate3d(-3px, 1px, 0);
+  }
+  45% {
+    transform: translate3d(3px, -2px, 0);
+  }
+  70% {
+    transform: translate3d(-2px, 1px, 0);
+  }
+}
+
 @keyframes valid-node-breathe {
   0%, 100% {
-    opacity: 0.85;
+    opacity: 0.9;
   }
   50% {
-    opacity: 0.45;
+    opacity: 0.46;
   }
 }
 
@@ -114,6 +140,28 @@
   }
 }
 
+@keyframes sheet-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(28px);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes toast-enter {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -10px) scale(0.96);
+  }
+  100% {
+    opacity: 1;
+    transform: translate(-50%, 0) scale(1);
+  }
+}
+
 .animate-mill-pulse {
   animation: mill-pulse 1.25s ease-in-out infinite;
 }
@@ -133,7 +181,17 @@
 .animate-piece-capture {
   transform-box: fill-box;
   transform-origin: center;
-  animation: piece-capture-out 260ms cubic-bezier(0.4, 0, 1, 1) forwards;
+  animation: piece-capture-out 280ms cubic-bezier(0.4, 0, 1, 1) forwards;
+}
+
+.animate-spark-burst {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: spark-burst 520ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+.animate-board-shake {
+  animation: board-shake 240ms ease-in-out both;
 }
 
 .animate-valid-breathe {
@@ -148,6 +206,14 @@
   animation: modal-enter 180ms cubic-bezier(0.16, 1, 0.3, 1) both;
 }
 
+.animate-sheet-enter {
+  animation: sheet-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-toast-enter {
+  animation: toast-enter 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
 .piece-slide-group {
   transition: transform 280ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;
 }
@@ -157,9 +223,13 @@
   .animate-capture-ring,
   .animate-piece-place,
   .animate-piece-capture,
+  .animate-spark-burst,
+  .animate-board-shake,
   .animate-valid-breathe,
   .animate-thinking-dot,
-  .animate-modal-enter {
+  .animate-modal-enter,
+  .animate-sheet-enter,
+  .animate-toast-enter {
     animation: none !important;
   }
 

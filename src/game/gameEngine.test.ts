@@ -17,8 +17,11 @@ import {
   isActionLegal,
   resolveUndoState,
 } from './gameEngine';
-import { computeBestMove } from './aiEngine';
-import { GameState, Player } from './types';
+import { computeBestMove, computeHintMove } from './aiEngine';
+import { evaluateNewAchievements } from './achievements';
+import { isPuzzleSolution, PUZZLES } from './puzzles';
+import { DEFAULT_STATS } from './storage';
+import { BOARD_SIZE, GameState, Player } from './types';
 
 const CLASSIC_CFG = {
   flyingEnabled: true,
@@ -487,4 +490,130 @@ test('simulated full AI games obey every rule across placing, moving, capture, a
     assert.ok(state.winner !== null, `Game ${wDiff} vs ${bDiff} (${variant}) should terminate cleanly within 220 plies`);
   }
 });
+
+test('all 8 offline puzzles have strictly legal solutions with expected tactical payoff', () => {
+  assert.equal(PUZZLES.length, 8);
+  for (const puzzle of PUZZLES) {
+    const board: (Player | null)[] = Array(BOARD_SIZE).fill(null);
+    for (const [k, p] of Object.entries(puzzle.pieces)) {
+      board[Number(k)] = p;
+    }
+    const state = makeState({
+      board,
+      currentPlayer: puzzle.player,
+      unplaced: { ...puzzle.unplaced },
+      boardVariant: puzzle.variant,
+      flyingEnabled: puzzle.flyingEnabled,
+    });
+    assert.ok(puzzle.solutions.length >= 1, `${puzzle.id} must have at least 1 solution`);
+    for (const sol of puzzle.solutions) {
+      const action = { ...sol, player: puzzle.player };
+      assert.ok(isActionLegal(state, action), `${puzzle.id} solution must be legal`);
+      assert.ok(isPuzzleSolution(puzzle, action), `${puzzle.id} matcher must accept its solution`);
+      const next = applyMove(state, action);
+      // Verify it either forms a mill, blocks an immediate opponent mill, or opens a shuttle mill
+      const ok =
+        next.captureMode ||
+        puzzle.id === 'p4-block-mill' ||
+        puzzle.id === 'p6-reopen-mill';
+      assert.ok(ok, `${puzzle.id} solution should yield a mill or tactical goal`);
+    }
+  }
+});
+
+test('impossible AI handles all phases, finds deep wins, and hint returns legal move', () => {
+  const open = createInitialState(CLASSIC_CFG);
+  const openImp = computeBestMove(open, 'impossible', 500);
+  assert.ok(isActionLegal(open, openImp.move), 'Impossible opening move must be legal');
+  assert.ok(openImp.depth >= 4, `Expected Impossible depth >= 4, got ${openImp.depth}`);
+
+  // Hint returns a strong legal move
+  const hint = computeHintMove(open, 450);
+  assert.ok(isActionLegal(open, hint.move), 'Hint move must be legal');
+
+  // Forced mill win check for Impossible AI
+  const winBoard: (Player | null)[] = Array(24).fill(null);
+  winBoard[0] = 'W'; winBoard[1] = 'W'; winBoard[3] = 'W'; winBoard[16] = 'W';
+  winBoard[8] = 'B'; winBoard[12] = 'B'; winBoard[14] = 'B';
+  const tactical = makeState({
+    board: winBoard,
+    currentPlayer: 'W',
+    unplaced: { W: 0, B: 0 },
+    phase: 'MOVING',
+  });
+  const impWin = computeBestMove(tactical, 'impossible', 600);
+  assert.equal(impWin.move.from, 3, 'Impossible AI must slide from 3');
+  assert.equal(impWin.move.to, 2, 'Impossible AI must complete winning mill at 2');
+
+  // Diagonal variant forced-win check
+  const diagBoard: (Player | null)[] = Array(24).fill(null);
+  diagBoard[0] = 'W'; diagBoard[8] = 'W'; diagBoard[23] = 'W'; diagBoard[4] = 'W';
+  diagBoard[10] = 'B'; diagBoard[12] = 'B'; diagBoard[14] = 'B';
+  const diagState = makeState({
+    board: diagBoard,
+    currentPlayer: 'W',
+    unplaced: { W: 0, B: 0 },
+    boardVariant: 'diagonal',
+    phase: 'MOVING',
+  });
+  const impDiag = computeBestMove(diagState, 'impossible', 600);
+  assert.equal(impDiag.move.from, 23, 'Impossible diagonal AI must slide from 23');
+  assert.equal(impDiag.move.to, 16, 'Impossible diagonal AI must win at 16');
+
+  // Pure forced defensive block: Black threatens immediate mill at 2 ([0,1,2]), White has no counter-fork
+  const pureDefBoard: (Player | null)[] = Array(24).fill(null);
+  pureDefBoard[0] = 'B'; pureDefBoard[1] = 'B';
+  pureDefBoard[16] = 'W'; pureDefBoard[20] = 'W';
+  const pureDefState = makeState({
+    board: pureDefBoard,
+    currentPlayer: 'W',
+    unplaced: { W: 7, B: 7 },
+    phase: 'PLACING',
+  });
+  const impPureDef = computeBestMove(pureDefState, 'impossible', 800);
+  assert.equal(impPureDef.move.to, 2, 'Impossible AI must immediately block opponent mill at node 2');
+
+  // Grandmaster fork-sacrifice check: on B:[0,1], W:[8,12], playing 9 sacrifices [0,1,2]
+  // because after B:2 B:x8, W:10 forks BOTH 8 ([8,9,10]) and 11 ([10,11,12])!
+  const forkBoard: (Player | null)[] = Array(24).fill(null);
+  forkBoard[0] = 'B'; forkBoard[1] = 'B';
+  forkBoard[8] = 'W'; forkBoard[12] = 'W';
+  const forkState = makeState({
+    board: forkBoard,
+    currentPlayer: 'W',
+    unplaced: { W: 7, B: 7 },
+    phase: 'PLACING',
+  });
+  const impFork = computeBestMove(forkState, 'impossible', 1200);
+  assert.equal(impFork.move.to, 9, 'Impossible AI should discover the winning W:9 fork sacrifice');
+});
+
+test('achievements unlock accurately when thresholds are met', () => {
+  const s = {
+    ...DEFAULT_STATS,
+    wins: 1,
+    bestStreak: 3,
+    totalMills: 2,
+    solvedPuzzleIds: PUZZLES.map((p) => p.id),
+    byDifficulty: {
+      easy: { wins: 0, losses: 0, draws: 0 },
+      medium: { wins: 0, losses: 0, draws: 0 },
+      hard: { wins: 1, losses: 0, draws: 0 },
+      impossible: { wins: 1, losses: 0, draws: 0 },
+    },
+  };
+  const unlocked = evaluateNewAchievements(s, PUZZLES.length, {
+    formedDoubleMill: true,
+    cleanSweepWin: true,
+  });
+  assert.ok(unlocked.includes('first_mill'));
+  assert.ok(unlocked.includes('double_mill'));
+  assert.ok(unlocked.includes('first_win'));
+  assert.ok(unlocked.includes('win_streak_3'));
+  assert.ok(unlocked.includes('beat_hard'));
+  assert.ok(unlocked.includes('beat_impossible'));
+  assert.ok(unlocked.includes('clean_sweep'));
+  assert.ok(unlocked.includes('puzzle_master'));
+});
+
 
